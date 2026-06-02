@@ -1,0 +1,406 @@
+<script>
+const SHEET_ID = '1pi-yVkmShZEu5YORTWrnYoLoQivUHhVxM8cBY6enAsk';
+
+const KNOWN_SHEETS = [
+    'All Together Circuit',
+    'Olympic Square',
+    'Atlantica',
+    'Stadium',
+    'Natioanal Rail',
+    'Market Street',
+    'Terminal',
+    'Port Royal'
+];
+
+const EXTRA_CATEGORIES = [
+    {
+        name: 'Drift',
+        url: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vS2jmsvc68xb9ytpkl9ExqMViUAlTrPYh686DsrNEJDXNijl6tXawUhRmWmbWl6ghjDxKdgb9O7w-Ah/pub?output=csv'
+    },
+    {
+        name: 'Drag',
+        url: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vS2k5Bg0rqClpTlcSqfvPwAUTuItM9Re8VT7-QAOccDNQnZ1QcaJoyxtmh6hqZuP3Zbucjc9eu2pGlh/pub?output=csv'
+    }
+];
+
+const AVATAR_COLORS = ['#FF006E','#00D4FF','#8B5CF6','#FF8C00','#00FF88','#FF4444','#44AAFF','#AA44FF','#FFD700','#FF69B4','#00CED1','#FF6347'];
+
+function getColor(name) {
+    let h = 0;
+    for (let i = 0; i < name.length; i++) h = name.charCodeAt(i) + ((h << 5) - h);
+    return AVATAR_COLORS[Math.abs(h) % AVATAR_COLORS.length];
+}
+
+function getInitials(name) {
+    return name.split(' ').map(w => w[0]).join('').substring(0,2).toUpperCase();
+}
+
+function pad(n) {
+    return String(n).padStart(2,'0');
+}
+
+function cellToTime(cell) {
+    if (!cell || cell.v === null || cell.v === undefined) return null;
+
+    if (cell.f && /^\d+:\d+/.test(String(cell.f).trim())) {
+        return String(cell.f).trim();
+    }
+
+    const v = cell.v;
+
+    if (typeof v === 'string') {
+        const m = v.match(/Date\(\d+,\d+,\d+,(\d+),(\d+),(\d+)\)/);
+        if (m) return `${pad(m[1])}:${pad(m[2])}:${pad(m[3])}`;
+        if (/^\d+:\d+/.test(v)) return v;
+    }
+
+    if (typeof v === 'number' && v >= 0 && v < 1) {
+        const tot = Math.round(v * 86400);
+        return `${pad(Math.floor(tot/3600))}:${pad(Math.floor((tot%3600)/60))}:${pad(tot%60)}`;
+    }
+
+    return null;
+}
+
+function toSec(t) {
+    if (!t) return Infinity;
+
+    const p = String(t).split(':').map(Number);
+
+    if (p.length === 3) return p[0] * 3600 + p[1] * 60 + p[2];
+    if (p.length === 2) return p[0] * 60 + p[1];
+
+    return Infinity;
+}
+
+function secToStr(s) {
+    if (!isFinite(s)) return '--:--:--';
+
+    s = Math.round(s);
+
+    return `${pad(Math.floor(s/3600))}:${pad(Math.floor((s%3600)/60))}:${pad(s%60)}`;
+}
+
+let sheetsData = {};
+let sheetNames = [];
+let currentSheet = 'ALL';
+
+async function fetchSheetByName(name) {
+    const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(name)}&t=${Date.now()}`;
+    const res = await fetch(url);
+    const text = await res.text();
+
+    const jsonStr = text.substring(text.indexOf('(') + 1, text.lastIndexOf(')'));
+    const json = JSON.parse(jsonStr);
+
+    if (!json.table || !json.table.rows) return [];
+
+    const rows = [];
+
+    for (const row of json.table.rows) {
+        if (!row.c || !row.c[0] || !row.c[0].v) continue;
+
+        const name2 = String(row.c[0].v).trim();
+
+        if (!name2 || ['name','best fw/bw','best fw / bw'].includes(name2.toLowerCase())) continue;
+
+        const fw = cellToTime(row.c[1]);
+        const bw = cellToTime(row.c[2]);
+        const total = cellToTime(row.c[3]);
+
+        if (!total && !fw) continue;
+
+        rows.push({
+            name: name2,
+            fw,
+            bw,
+            total: total || secToStr(toSec(fw) + toSec(bw))
+        });
+    }
+
+    return rows;
+}
+
+function parseCSVLine(line) {
+    return line.match(/(".*?"|[^",]+)(?=\s*,|\s*$)/g)?.map(v =>
+        v.replace(/^"|"$/g, '').trim()
+    ) || [];
+}
+
+async function fetchCSVCategory(url) {
+    const res = await fetch(url + `&t=${Date.now()}`);
+    const text = await res.text();
+
+    const lines = text.trim().split(/\r?\n/);
+
+    return lines.slice(1).map(line => {
+        const cols = parseCSVLine(line);
+
+        return {
+            name: cols[0]?.trim(),
+            fw: cols[1]?.trim(),
+            bw: cols[2]?.trim(),
+            total: cols[3]?.trim()
+        };
+    }).filter(r => r.name && r.total);
+}
+
+async function loadAll() {
+    showLoading('Se încarcă circuitele...');
+
+    sheetsData = {};
+    sheetNames = [];
+
+    const results = await Promise.allSettled(
+        KNOWN_SHEETS.map(s => fetchSheetByName(s))
+    );
+
+    results.forEach((r, i) => {
+        if (r.status === 'fulfilled' && r.value.length > 0) {
+            sheetsData[KNOWN_SHEETS[i]] = r.value;
+            sheetNames.push(KNOWN_SHEETS[i]);
+        }
+    });
+
+    const extraResults = await Promise.allSettled(
+        EXTRA_CATEGORIES.map(c => fetchCSVCategory(c.url))
+    );
+
+    extraResults.forEach((r, i) => {
+        if (r.status === 'fulfilled' && r.value.length > 0) {
+            sheetsData[EXTRA_CATEGORIES[i].name] = r.value;
+            sheetNames.push(EXTRA_CATEGORIES[i].name);
+        }
+    });
+
+    if (sheetNames.length === 0) {
+        showError('Nu s-au găsit date. Verifică că spreadsheet-ul e public.');
+        return;
+    }
+
+    buildTabs();
+    renderView('ALL');
+}
+
+function buildTabs() {
+    const row = document.getElementById('tabsRow');
+
+    row.innerHTML = '<button class="tab-btn all-tab active" data-sheet="ALL">🌐 Toate</button>';
+
+    sheetNames.forEach(name => {
+        const btn = document.createElement('button');
+        btn.className = 'tab-btn';
+        btn.dataset.sheet = name;
+
+        if (name === 'Drift') btn.textContent = '💨 Drift';
+        else if (name === 'Drag') btn.textContent = '🚀 Drag';
+        else btn.textContent = '📍 ' + name;
+
+        btn.addEventListener('click', () => switchTab(name));
+        row.appendChild(btn);
+    });
+
+    row.querySelector('[data-sheet="ALL"]').addEventListener('click', () => switchTab('ALL'));
+}
+
+function switchTab(sheet) {
+    currentSheet = sheet;
+
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelector(`[data-sheet="${CSS.escape(sheet)}"]`).classList.add('active');
+
+    renderView(sheet);
+}
+
+function renderView(sheet) {
+    let data = [];
+    const title = document.getElementById('sectionTitle');
+
+    if (sheet === 'ALL') {
+        data = buildGeneral();
+        title.textContent = 'Clasament General — Toate Circuitele';
+    } else {
+        const rows = sheetsData[sheet] || [];
+
+        data = rows.filter(r => toSec(r.total) < Infinity)
+            .sort((a,b) => toSec(a.total) - toSec(b.total))
+            .map((r,i) => ({
+                rank: i + 1,
+                name: r.name,
+                time: r.total,
+                fw: r.fw,
+                bw: r.bw,
+                secs: toSec(r.total)
+            }));
+
+        title.textContent = sheet === 'Drift' ? '💨 Drift' :
+                            sheet === 'Drag' ? '🚀 Drag' :
+                            '📍 ' + sheet;
+    }
+
+    const search = document.getElementById('searchInput').value.toLowerCase().trim();
+    const filtered = search ? data.filter(d => d.name.toLowerCase().includes(search)) : data;
+
+    filtered.forEach((d,i) => d.rank = i + 1);
+
+    updateStats(data, sheet);
+    renderPodium(filtered.slice(0,3));
+    renderTable(filtered, sheet);
+}
+
+function buildGeneral() {
+    const map = {};
+
+    sheetNames.forEach(sn => {
+        if (sn === 'Drift' || sn === 'Drag') return;
+
+        (sheetsData[sn] || []).forEach(r => {
+            const s = toSec(r.total);
+
+            if (!isFinite(s)) return;
+
+            if (!map[r.name]) {
+                map[r.name] = {
+                    name: r.name,
+                    totalSecs: 0,
+                    tracks: 0
+                };
+            }
+
+            map[r.name].totalSecs += s;
+            map[r.name].tracks++;
+        });
+    });
+
+    const normalTracks = sheetNames.filter(sn => sn !== 'Drift' && sn !== 'Drag').length;
+
+    return Object.values(map)
+        .sort((a,b) => a.totalSecs - b.totalSecs)
+        .map((p,i) => ({
+            rank: i + 1,
+            name: p.name,
+            time: secToStr(p.totalSecs),
+            fw: `${p.tracks} / ${normalTracks} circuite`,
+            bw: null,
+            secs: p.totalSecs
+        }));
+}
+
+function updateStats(data, sheet) {
+    document.getElementById('statPiloti').textContent = data.length;
+    document.getElementById('statCircuite').textContent = sheet === 'ALL' ? sheetNames.filter(sn => sn !== 'Drift' && sn !== 'Drag').length : '1';
+    document.getElementById('statLider').textContent = data.length > 0 ? data[0].name : '-';
+    document.getElementById('statRecord').textContent = data.length > 0 ? data[0].time : '-';
+}
+
+function renderPodium(top) {
+    if (top.length < 2) {
+        document.getElementById('podiumSection').style.display = 'none';
+        return;
+    }
+
+    document.getElementById('podiumSection').style.display = 'block';
+
+    const places = [
+        {d: top[1], cls: 'podium-2', rank: '2', icon: '🥈'},
+        {d: top[0], cls: 'podium-1', rank: '1', icon: '👑'},
+        top[2] ? {d: top[2], cls: 'podium-3', rank: '3', icon: '🥉'} : null
+    ].filter(Boolean);
+
+    document.getElementById('podium').innerHTML = places.map(p => `
+        <div class="podium-place ${p.cls}">
+            <div class="podium-crown">${p.icon}</div>
+            <div class="podium-rank">${p.rank}</div>
+            <div class="podium-name">${p.d.name}</div>
+            <div class="podium-time">${p.d.time}</div>
+            ${p.d.fw ? `<div class="podium-sub">${p.d.fw}</div>` : ''}
+        </div>
+    `).join('');
+}
+
+function renderTable(data, sheet) {
+    const c = document.getElementById('leaderboardContainer');
+
+    if (!data.length) {
+        c.innerHTML = '<div class="no-results">🏁 Niciun pilot găsit.</div>';
+        return;
+    }
+
+    const isAll = sheet === 'ALL';
+    const ri = r => r === 1 ? '🥇' : r === 2 ? '🥈' : r === 3 ? '🥉' : r;
+    const rc = r => r <= 3 ? 'top-3' : r <= 4 ? 'top-4' : r <= 10 ? 'top-10' : '';
+    const leaderSec = data[0].secs;
+
+    c.innerHTML = `<table class="leaderboard-table">
+        <thead>
+            <tr>
+                <th>#</th>
+                <th>Pilot</th>
+                <th>${isAll ? 'Participare' : 'FW'}</th>
+                ${!isAll ? '<th>BW</th>' : ''}
+                <th>Total</th>
+                <th>Diferență</th>
+            </tr>
+        </thead>
+        <tbody>
+            ${data.map((d,i) => {
+                const col = getColor(d.name);
+                const diff = d.secs - leaderSec;
+
+                const diffStr = i === 0
+                    ? '<span class="diff-leader">LEADER</span>'
+                    : !isFinite(diff)
+                    ? '<span class="diff-none">-</span>'
+                    : `<span class="diff-neg">+${secToStr(Math.round(diff))}</span>`;
+
+                return `<tr style="animation-delay:${Math.min(i*.05,.5)}s">
+                    <td><span class="rank-cell ${rc(d.rank)}">${ri(d.rank)}</span></td>
+                    <td>
+                        <div class="driver-cell">
+                            <div class="driver-avatar" style="background:${col}20;border:2px solid ${col};color:${col};">
+                                ${getInitials(d.name)}
+                            </div>
+                            <div class="driver-name">${d.name}</div>
+                        </div>
+                    </td>
+                    <td class="sub-cell">${d.fw || '-'}</td>
+                    ${!isAll ? `<td class="sub-cell">${d.bw || '-'}</td>` : ''}
+                    <td class="time-cell">${d.time}</td>
+                    <td class="diff-cell">${diffStr}</td>
+                </tr>`;
+            }).join('')}
+        </tbody>
+    </table>`;
+}
+
+function showLoading(msg) {
+    document.getElementById('leaderboardContainer').innerHTML = `
+        <div class="loading-container">
+            <div class="loading-spinner"></div>
+            <div class="loading-text">${msg || 'Se încarcă...'}</div>
+        </div>
+    `;
+
+    document.getElementById('podiumSection').style.display = 'none';
+}
+
+function showError(msg) {
+    document.getElementById('leaderboardContainer').innerHTML = `
+        <div class="error-container">
+            <div class="error-icon">⚠️</div>
+            <div class="error-message">Eroare la încărcare</div>
+            <div class="error-hint">${msg}</div>
+            <div class="error-hint" style="margin-top:10px;">
+                Asigură-te că spreadsheet-ul e <strong style="color:#ff8c00;">public</strong>.
+            </div>
+            <button class="retry-btn" onclick="loadAll()">🔄 REÎNCEARCĂ</button>
+        </div>
+    `;
+}
+
+document.getElementById('searchInput').addEventListener('input', () => renderView(currentSheet));
+document.getElementById('refreshBtn').addEventListener('click', loadAll);
+
+loadAll();
+setInterval(loadAll, 120000);
+</script>
